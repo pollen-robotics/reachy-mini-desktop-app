@@ -418,7 +418,7 @@ export default function ApplicationsSection({
         /* TODO(ts): `DiscoverModal` and `useAppFiltering` re-define `AppLike` with incompatible shapes outside this agent's scope. */
         filteredApps={filteredApps as never}
         darkMode={downstreamDarkMode}
-        isBusy={effectiveIsBusy || isLoading}
+        isBusy={effectiveIsBusy || hasCatalogPreview}
         isLoading={isLoading}
         hasCatalogPreview={hasCatalogPreview}
         error={appsError}
