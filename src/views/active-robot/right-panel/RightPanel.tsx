@@ -104,7 +104,7 @@ export default function RightPanel({
     // Small delay to ensure content is rendered
     const timer = setTimeout(updateGradients, 100);
     return () => clearTimeout(timer);
-  }, [rightPanelView, updateGradients]);
+  }, [rightPanelView, showLoginOverlay, updateGradients]);
 
   const scrollbarThumb = palette.isDark ? whiteAlpha(0.1) : blackAlpha(0.1);
   const scrollbarThumbHover = palette.isDark ? whiteAlpha(0.15) : blackAlpha(0.15);
