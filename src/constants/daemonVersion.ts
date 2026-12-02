@@ -24,6 +24,8 @@
  * still work. Each bump should:
  *
  * 1. Move in lockstep with `REACHY_MINI_VERSION` in the release workflow.
+ *    The bundled pin may run ahead when the newer daemon only adds an
+ *    optional feature (1.15: NFC), so no Wireless is forced to update.
  * 2. Reference the PR / commit that introduced the dependency.
  * 3. Be tagged in `MIN_WIRELESS_DAEMON_VERSION_REASON` so we can show users
  *    a meaningful "why" in the update view.
