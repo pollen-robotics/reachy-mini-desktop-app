@@ -183,8 +183,11 @@ export function useNfcReader({ polling = true }: { polling?: boolean } = {}): Us
         TOGGLE_TIMEOUT_MS,
         enabled ? 'NFC reader on' : 'NFC reader off'
       );
-      if (res.ok) nextStatus = (await res.json()) as NfcStatus;
-      else error = `Could not switch the reader ${enabled ? 'on' : 'off'} (${res.status})`;
+      if (res.ok) {
+        nextStatus = (await res.json()) as NfcStatus;
+        if (nextStatus.setting_saved === false)
+          error = `Reader switched ${enabled ? 'on' : 'off'}, but it will not be remembered after a restart`;
+      } else error = `Could not switch the reader ${enabled ? 'on' : 'off'} (${res.status})`;
     } catch {
       error = 'Lost the link to the daemon';
     }

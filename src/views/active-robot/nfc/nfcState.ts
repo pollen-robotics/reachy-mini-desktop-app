@@ -18,6 +18,8 @@ export interface NfcStatus {
   error?: string | null;
   error_code?: NfcStatusError | null;
   last_seen_at?: string | null;
+  // Only in the answer to a switch: false when the choice will not survive a restart.
+  setting_saved?: boolean | null;
 }
 
 export interface NfcRecord {
