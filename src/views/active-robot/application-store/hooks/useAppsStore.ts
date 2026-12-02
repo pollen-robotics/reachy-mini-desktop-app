@@ -174,7 +174,9 @@ export function useAppsStore(isActive: boolean) {
           let fetchError: Error | null = null;
 
           try {
-            availableAppsFromWebsite = (await fetchAppsFromWebsite()) as AppLike[];
+            availableAppsFromWebsite = await fetchAppsFromWebsite(apps =>
+              useAppStore.getState().setAppsCatalogPreview(apps, currentAvailableApps)
+            );
           } catch (err) {
             fetchError = err as Error;
             console.error('❌ Failed to fetch apps from website:', (err as Error).message);

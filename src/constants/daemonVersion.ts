@@ -29,11 +29,11 @@
  *    a meaningful "why" in the update view.
  */
 
-export const MIN_WIRELESS_DAEMON_VERSION = '1.8.0';
+export const MIN_WIRELESS_DAEMON_VERSION = '1.11.0';
 
 /**
  * Short, user-facing rationale shown in the update view subtitle.
  * Keep it under one sentence: the dialog already gives the version numbers.
  */
 export const MIN_WIRELESS_DAEMON_VERSION_REASON =
-  'This version of the desktop app requires daemon v1.8.0 or newer.';
+  'This version of the desktop app requires daemon v1.11.0 or newer.';
