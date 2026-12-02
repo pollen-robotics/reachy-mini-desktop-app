@@ -67,8 +67,6 @@ const TAG_ERROR_MESSAGES: Record<string, string> = {
   COLLISION: 'Several tags on the reader, present only one',
   NOT_CONNECTED: 'NFC reader not connected',
   LINK_LOST: 'Lost the link to the NFC reader',
-  TIMEOUT: 'Tag was not presented in time',
-  UNCERTAIN: 'The write may not have finished: check the tag',
   BUSY: 'The NFC reader is busy, try again',
   DRIVER_MISSING: 'NFC driver not installed on the robot',
   // Answered as a 503 while the reader is off.

@@ -86,9 +86,8 @@ describe('describeTagError', () => {
     expect(describeTagError(null)).toBe('Unknown error');
   });
 
-  it('explains the codes the daemon added: refusal while off, uncertain write, busy', () => {
+  it('explains the codes the daemon added: refusal while off, busy', () => {
     expect(describeTagError('DISABLED')).toMatch(/switched off/i);
-    expect(describeTagError('UNCERTAIN')).toMatch(/check the tag/i);
     expect(describeTagError('BUSY')).toMatch(/busy/i);
   });
 });
