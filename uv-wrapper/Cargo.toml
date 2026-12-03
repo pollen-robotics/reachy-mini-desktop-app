@@ -10,6 +10,14 @@ path = "src/bin/uv-trampoline.rs"
 [dependencies]
 log = "0.4"
 
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 signal-hook = "0.3"
 libc = "0.2"
