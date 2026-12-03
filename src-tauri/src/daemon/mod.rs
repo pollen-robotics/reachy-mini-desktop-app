@@ -26,6 +26,73 @@ pub fn set_external_mode(external: bool) {
     EXTERNAL_DAEMON_MODE.store(external, Ordering::Relaxed);
 }
 
+pub fn is_external_mode() -> bool {
+    EXTERNAL_DAEMON_MODE.load(Ordering::Relaxed)
+}
+
+/// Ask our daemon to put the robot to sleep and stop, and wait until it has.
+///
+/// Killing the daemon skips its go-to-sleep step: on Windows the kill is
+/// always a hard TerminateProcess, so the head stays up. Best effort and
+/// bounded: an unreachable or busy daemon returns at once, a slow one after
+/// `timeout`, and the caller kills the process either way.
+pub async fn put_robot_to_sleep_and_stop(timeout: std::time::Duration) {
+    let base = format!("http://127.0.0.1:{}/api/daemon", DAEMON_PORT);
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+    {
+        Ok(client) => client,
+        Err(e) => {
+            log::warn!("[daemon] Cannot build HTTP client for graceful stop: {}", e);
+            return;
+        }
+    };
+
+    match client
+        .post(format!("{}/stop?goto_sleep=true", base))
+        .send()
+        .await
+    {
+        Ok(response) if response.status().is_success() => {
+            log::info!("[daemon] Asked daemon to go to sleep and stop");
+        }
+        Ok(response) => {
+            log::warn!("[daemon] Graceful stop refused: {}", response.status());
+            return;
+        }
+        Err(e) => {
+            log::warn!("[daemon] Graceful stop request failed: {}", e);
+            return;
+        }
+    }
+
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let state = match client.get(format!("{}/status", base)).send().await {
+            Ok(response) => response
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|body| body.get("state")?.as_str().map(str::to_owned)),
+            // The daemon is gone: nothing left to wait for.
+            Err(_) => return,
+        };
+        if matches!(
+            state.as_deref(),
+            Some("stopped" | "error" | "not_initialized")
+        ) {
+            log::info!("[daemon] Daemon stopped gracefully ({:?})", state);
+            return;
+        }
+    }
+    log::warn!(
+        "[daemon] Daemon did not stop within {:?}, killing it",
+        timeout
+    );
+}
+
 // ============================================================================
 // DAEMON STATUS - Process lifecycle state machine (USB/Simulation only)
 // ============================================================================
