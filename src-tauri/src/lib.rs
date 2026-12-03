@@ -72,6 +72,13 @@ fn start_daemon(
     add_log(&state, "Cleaning up existing daemons...".to_string());
     kill_daemon(&state);
 
+    // A new daemon cannot bind a port that cleanup failed to free: it would
+    // wake the robot, exit with code 3 and show a generic "Daemon crashed".
+    if let Some(message) = daemon::port_holder_error() {
+        add_log(&state, message.clone());
+        return Err(message);
+    }
+
     transition_and_emit(&state, DaemonStatus::Starting, &app_handle).map_err(|e| {
         add_log(&state, format!("Transition error: {}", e));
         e

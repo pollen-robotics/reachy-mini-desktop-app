@@ -387,7 +387,17 @@ pub async fn update_daemon(
     log::info!("[update] Stopping daemon...");
     crate::stop_daemon(app_handle.clone(), state.clone())?;
 
-    tokio::time::sleep(tokio::time::Duration::from_millis(1000)).await;
+    // Never upgrade under a live daemon: on Windows its open files make pip
+    // fail halfway (os error 32), leaving reachy-mini half uninstalled.
+    if let Err(survivors) =
+        crate::daemon::wait_for_daemon_exit(std::time::Duration::from_secs(10)).await
+    {
+        log::error!("[update] Daemon still running after stop: {}", survivors);
+        return Err(format!(
+            "The daemon did not stop ({}), so the update was cancelled to keep the Python environment intact. Restart the app, or end those processes in Task Manager, then try again.",
+            survivors
+        ));
+    }
 
     let python_rel = if cfg!(target_os = "windows") {
         ".venv\\Scripts\\python.exe"
