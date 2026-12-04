@@ -193,6 +193,52 @@ fn sign_python_entitlements(dir: &PathBuf) {
     }
 }
 
+#[cfg(windows)]
+mod windows_job {
+    use std::ffi::c_void;
+    use std::io;
+    use std::mem::{size_of, zeroed};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    /// Put this process in a new kill-on-close job object. Processes we spawn
+    /// afterwards join it automatically.
+    ///
+    /// The job handle is deliberately leaked: it must stay open for as long
+    /// as we live, and it is not inheritable (null security attributes), so
+    /// only our own death closes it and triggers the kill.
+    pub fn bind_descendants_to_self() -> io::Result<()> {
+        // SAFETY: plain Win32 calls. `info` is a zeroed POD struct whose size
+        // we pass explicitly, and `job` is closed on every error path.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let configured = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const c_void,
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if configured == 0 || AssignProcessToJobObject(job, GetCurrentProcess()) == 0 {
+                let err = io::Error::last_os_error();
+                CloseHandle(job);
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+}
+
 fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<String>>();
 
@@ -221,6 +267,22 @@ fn main() -> ExitCode {
                 std::io::Error::last_os_error()
             );
         }
+    }
+
+    // Windows equivalent of the process group above. Windows has no
+    // process groups, and killing this trampoline (what the desktop app's
+    // `child.kill()` does) leaves the venv `python.exe` launcher and the
+    // real interpreter running: they keep `:8000` bound, keep files in
+    // `.venv` open (so an update fails with os error 32 halfway through),
+    // and survive the app closing. A job object with KILL_ON_JOB_CLOSE ties
+    // the whole tree to our lifetime: when we exit or are killed, Windows
+    // closes our handle to the job and terminates everything still in it.
+    #[cfg(windows)]
+    if let Err(e) = windows_job::bind_descendants_to_self() {
+        eprintln!(
+            "⚠️  Could not create job object: {} — daemon may survive app shutdown",
+            e
+        );
     }
 
     // Step 1: Determine the writable data directory

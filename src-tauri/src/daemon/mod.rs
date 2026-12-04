@@ -10,6 +10,12 @@ pub const DAEMON_PORT: u16 = 8000;
 /// Process name pattern for pkill fallback (Python module entrypoint)
 const DAEMON_PROCESS_PATTERN: &str = "reachy_mini.daemon.app.main";
 
+/// On Windows the daemon is launched through this wrapper script
+/// (see `build_daemon_args`), so its command line names the script instead
+/// of the module.
+#[cfg(target_os = "windows")]
+const DAEMON_WINDOWS_WRAPPER: &str = "avast_ssl_fix.py";
+
 /// When true, cleanup_system_daemons() and kill_daemon() skip killing system
 /// processes. This prevents the app from killing an externally-managed daemon
 /// on close. Uses a static because the signal handler thread cannot access
@@ -18,6 +24,73 @@ static EXTERNAL_DAEMON_MODE: AtomicBool = AtomicBool::new(false);
 
 pub fn set_external_mode(external: bool) {
     EXTERNAL_DAEMON_MODE.store(external, Ordering::Relaxed);
+}
+
+pub fn is_external_mode() -> bool {
+    EXTERNAL_DAEMON_MODE.load(Ordering::Relaxed)
+}
+
+/// Ask our daemon to put the robot to sleep and stop, and wait until it has.
+///
+/// Killing the daemon skips its go-to-sleep step: on Windows the kill is
+/// always a hard TerminateProcess, so the head stays up. Best effort and
+/// bounded: an unreachable or busy daemon returns at once, a slow one after
+/// `timeout`, and the caller kills the process either way.
+pub async fn put_robot_to_sleep_and_stop(timeout: std::time::Duration) {
+    let base = format!("http://127.0.0.1:{}/api/daemon", DAEMON_PORT);
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+    {
+        Ok(client) => client,
+        Err(e) => {
+            log::warn!("[daemon] Cannot build HTTP client for graceful stop: {}", e);
+            return;
+        }
+    };
+
+    match client
+        .post(format!("{}/stop?goto_sleep=true", base))
+        .send()
+        .await
+    {
+        Ok(response) if response.status().is_success() => {
+            log::info!("[daemon] Asked daemon to go to sleep and stop");
+        }
+        Ok(response) => {
+            log::warn!("[daemon] Graceful stop refused: {}", response.status());
+            return;
+        }
+        Err(e) => {
+            log::warn!("[daemon] Graceful stop request failed: {}", e);
+            return;
+        }
+    }
+
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let state = match client.get(format!("{}/status", base)).send().await {
+            Ok(response) => response
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|body| body.get("state")?.as_str().map(str::to_owned)),
+            // The daemon is gone: nothing left to wait for.
+            Err(_) => return,
+        };
+        if matches!(
+            state.as_deref(),
+            Some("stopped" | "error" | "not_initialized")
+        ) {
+            log::info!("[daemon] Daemon stopped gracefully ({:?})", state);
+            return;
+        }
+    }
+    log::warn!(
+        "[daemon] Daemon did not stop within {:?}, killing it",
+        timeout
+    );
 }
 
 // ============================================================================
@@ -226,14 +299,133 @@ fn kill_pids(pids: &[String], force: bool) {
         }
         #[cfg(target_os = "windows")]
         {
+            // /T: take the whole tree. A daemon can have children of its own
+            // (apps, workers) that would otherwise keep files open.
             let _ = without_console("taskkill")
                 .args(if force {
-                    vec!["/PID", pid, "/F"]
+                    vec!["/PID", pid, "/T", "/F"]
                 } else {
-                    vec!["/PID", pid]
+                    vec!["/PID", pid, "/T"]
                 })
                 .output();
         }
+    }
+}
+
+/// Find PIDs of daemon Python processes by command line, whether or not they
+/// hold the port (a daemon still starting up or stuck in shutdown does not).
+fn find_daemon_process_pids() -> Vec<String> {
+    use crate::process::without_console;
+    let own_pid = std::process::id().to_string();
+
+    #[cfg(not(target_os = "windows"))]
+    let output = without_console("pgrep")
+        .args(["-f", DAEMON_PROCESS_PATTERN])
+        .output();
+
+    // On Windows the daemon runs through the Avast wrapper script, so its
+    // command line names the script, not the module. `wmic` is gone from
+    // recent Windows 11 builds, so query CIM through PowerShell. The
+    // Name filter keeps the query from matching PowerShell itself, whose
+    // own command line contains the patterns.
+    #[cfg(target_os = "windows")]
+    let output = without_console("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "Get-CimInstance Win32_Process -Filter \"Name = 'python.exe' AND \
+                 (CommandLine LIKE '%{}%' OR CommandLine LIKE '%{}%')\" | \
+                 Select-Object -ExpandProperty ProcessId",
+                DAEMON_PROCESS_PATTERN, DAEMON_WINDOWS_WRAPPER
+            ),
+        ])
+        .output();
+
+    match output {
+        Ok(output) => String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|pid| {
+                !pid.is_empty() && *pid != own_pid && pid.chars().all(|c| c.is_ascii_digit())
+            })
+            .collect(),
+        Err(e) => {
+            log::warn!("[daemon] Could not list daemon processes: {}", e);
+            Vec::new()
+        }
+    }
+}
+
+/// Executable name for a PID, for error messages. Best effort.
+fn process_name(pid: &str) -> Option<String> {
+    use crate::process::without_console;
+
+    #[cfg(not(target_os = "windows"))]
+    let output = without_console("ps")
+        .args(["-p", pid, "-o", "comm="])
+        .output()
+        .ok()?;
+    #[cfg(target_os = "windows")]
+    let output = without_console("tasklist")
+        .args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"])
+        .output()
+        .ok()?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first = stdout.lines().next()?.trim();
+    // tasklist CSV: "python.exe","1234",... ; ps: /path/to/python
+    let name = first.split(',').next()?.trim_matches('"').trim();
+    if name.is_empty() || name.starts_with("INFO:") {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+fn describe_pids(pids: &[String]) -> String {
+    pids.iter()
+        .map(|pid| match process_name(pid) {
+            Some(name) => format!("{} (PID {})", name, pid),
+            None => format!("PID {}", pid),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// If something still listens on the daemon port, describe it so the user
+/// gets "port 8000 in use by python.exe (PID 1234)" instead of a crash.
+pub fn port_holder_error() -> Option<String> {
+    let pids = find_listener_pids(DAEMON_PORT);
+    if pids.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Port {} is already in use by {}. Close that program, or end it in Task Manager, then try again.",
+        DAEMON_PORT,
+        describe_pids(&pids)
+    ))
+}
+
+/// Wait until no daemon process is left and the port is free.
+/// Returns a description of the survivors on timeout.
+pub async fn wait_for_daemon_exit(timeout: std::time::Duration) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let mut pids = find_listener_pids(DAEMON_PORT);
+        for pid in find_daemon_process_pids() {
+            if !pids.contains(&pid) {
+                pids.push(pid);
+            }
+        }
+        if pids.is_empty() {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(describe_pids(&pids));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
 }
 
@@ -266,29 +458,10 @@ pub fn cleanup_system_daemons() {
     }
     #[cfg(target_os = "windows")]
     {
-        use crate::process::without_console;
-        // Kill Python processes matching the daemon module name in their command line
-        let output = without_console("wmic")
-            .args([
-                "process",
-                "where",
-                &format!("CommandLine like '%{}%'", DAEMON_PROCESS_PATTERN),
-                "get",
-                "ProcessId",
-            ])
-            .output();
-        if let Ok(output) = output {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let own_pid = std::process::id().to_string();
-            for line in stdout.lines().skip(1) {
-                let pid = line.trim();
-                if !pid.is_empty() && pid != own_pid && pid.chars().all(|c| c.is_ascii_digit()) {
-                    log::info!("[daemon] Killing orphan Python daemon (PID {})", pid);
-                    let _ = without_console("taskkill")
-                        .args(["/F", "/PID", pid])
-                        .output();
-                }
-            }
+        let orphans = find_daemon_process_pids();
+        if !orphans.is_empty() {
+            log::info!("[daemon] Killing orphan Python daemons: {:?}", orphans);
+            kill_pids(&orphans, true);
         }
     }
 

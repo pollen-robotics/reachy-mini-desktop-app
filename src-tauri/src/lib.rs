@@ -30,6 +30,7 @@ use discovery::DiscoveryState;
 use local_proxy::LocalProxyState;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -71,6 +72,13 @@ fn start_daemon(
 
     add_log(&state, "Cleaning up existing daemons...".to_string());
     kill_daemon(&state);
+
+    // A new daemon cannot bind a port that cleanup failed to free: it would
+    // wake the robot, exit with code 3 and show a generic "Daemon crashed".
+    if let Some(message) = daemon::port_holder_error() {
+        add_log(&state, message.clone());
+        return Err(message);
+    }
 
     transition_and_emit(&state, DaemonStatus::Starting, &app_handle).map_err(|e| {
         add_log(&state, format!("Transition error: {}", e));
@@ -147,6 +155,10 @@ fn get_logs(state: State<DaemonState>) -> Result<Vec<String>, String> {
         .map_err(|e| format!("Failed to read logs: {}", e))?;
     Ok(logs.iter().cloned().collect())
 }
+
+/// Set once the main window's close has gone through the go-to-sleep step,
+/// so the follow-up close kills the daemon instead of looping.
+static GRACEFUL_CLOSE_DONE: AtomicBool = AtomicBool::new(false);
 
 static CAMERA_VIEWER_HTML: Mutex<String> = Mutex::new(String::new());
 static CAMERA_VIEWER_PORT: Mutex<Option<u16>> = Mutex::new(None);
@@ -828,9 +840,28 @@ pub fn run() {
             discovery::clear_discovery_cache,
         ])
         .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { .. } if window.label() == "main" => {
-                log::info!("[tauri] Main window close requested - killing daemon");
+            tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
                 let state: tauri::State<DaemonState> = window.state();
+
+                // First close with a daemon of ours running: hide the window,
+                // let the daemon put the robot to sleep, then close again.
+                // The second pass lands below and kills the daemon as before.
+                let owns_daemon = state.process.lock().map(|p| p.is_some()).unwrap_or(false)
+                    && !daemon::is_external_mode();
+                if owns_daemon && !GRACEFUL_CLOSE_DONE.swap(true, Ordering::SeqCst) {
+                    log::info!("[tauri] Main window close requested - putting robot to sleep");
+                    api.prevent_close();
+                    let _ = window.hide();
+                    let window = window.clone();
+                    tauri::async_runtime::spawn(async move {
+                        daemon::put_robot_to_sleep_and_stop(std::time::Duration::from_secs(12))
+                            .await;
+                        let _ = window.close();
+                    });
+                    return;
+                }
+
+                log::info!("[tauri] Main window close requested - killing daemon");
                 let _ = transition_status(&state.status, DaemonStatus::Stopping);
                 kill_daemon(&state);
                 let _ = transition_status(&state.status, DaemonStatus::Idle);
