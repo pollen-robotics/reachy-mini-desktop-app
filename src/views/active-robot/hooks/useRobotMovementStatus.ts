@@ -12,7 +12,7 @@ import { ROBOT_STATUS } from '../../../constants/robotStatus';
 export function useRobotMovementStatus(isActive: boolean): void {
   const { robotState, actions } = useActiveRobotContext();
   const { transitionTo } = actions;
-  const { robotStatus, busyReason, activeMoves } = robotState;
+  const { robotStatus, busyReason, activeMoves, isWakeSleepTransitioning } = robotState;
 
   useEffect(() => {
     const moves = Array.isArray(activeMoves) ? activeMoves : [];
@@ -24,7 +24,7 @@ export function useRobotMovementStatus(isActive: boolean): void {
       return;
     }
 
-    if (robotStatus === ROBOT_STATUS.SLEEPING) {
+    if (robotStatus === ROBOT_STATUS.SLEEPING || isWakeSleepTransitioning) {
       return;
     }
 
@@ -39,5 +39,5 @@ export function useRobotMovementStatus(isActive: boolean): void {
         transitionTo.ready();
       }
     }
-  }, [isActive, activeMoves, robotStatus, busyReason, transitionTo]);
+  }, [isActive, activeMoves, robotStatus, busyReason, isWakeSleepTransitioning, transitionTo]);
 }

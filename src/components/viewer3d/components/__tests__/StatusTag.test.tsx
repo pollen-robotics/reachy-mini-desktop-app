@@ -9,26 +9,47 @@ const standby: StatusTagProps = {
   robotStatus: 'ready',
   busyReason: null,
 };
+const control = { action: 'wake', transition: null, error: null, toggle: () => {} } as const;
+const render = (props: Partial<StatusTagProps>) =>
+  renderToStaticMarkup(<StatusTag {...standby} {...props} />);
 
-describe('wake control in the robot viewport', () => {
-  it('offers a button beside the standby status', () => {
-    const html = renderToStaticMarkup(<StatusTag {...standby} onWakeUp={() => {}} />);
-    expect(html).toContain('Standby');
-    expect(html).toMatch(/<button\b[^>]*>.*?Wake up.*?<\/button>/s);
+describe('sleep and wake in the robot viewport', () => {
+  it('shows a sleeping head and offers wake beside the standby status', () => {
+    const html = render({ powerControl: control });
+    expect(html).toContain('>Standby<');
+    expect(html).toMatch(/<button\b[^>]*aria-label="Wake up"/);
+    expect(html).toContain('data-state="asleep"');
   });
 
-  it('keeps showing the wake in progress when the motors first turn on', () => {
-    const html = renderToStaticMarkup(<StatusTag {...standby} isOn isWakingUp />);
-    expect(html).toContain('Waking up');
+  it('shows an awake head and offers sleep when telemetry reports enabled motors', () => {
+    const html = render({ isOn: true, powerControl: { ...control, action: 'sleep' } });
+    expect(html).toContain('>Ready<');
+    expect(html).toMatch(/<button\b[^>]*aria-label="Put Reachy to sleep"/);
+    expect(html).toContain('data-state="awake"');
+  });
+
+  it.each([
+    ['wake', 'Waking up…'],
+    ['sleep', 'Going to sleep…'],
+  ] as const)('keeps the %s transition visible and prevents another click', (transition, label) => {
+    const html = render({
+      isOn: transition === 'wake',
+      powerControl: { ...control, action: null, transition },
+    });
+    expect(html).toContain(label);
     expect(html).not.toContain('>Ready<');
-    expect(html).not.toMatch(/<button\b/);
+    expect(html).toMatch(/<button\b[^>]*\bdisabled/);
   });
 
-  it('shows the recovery action after a failed wake with the motors already enabled', () => {
-    const html = renderToStaticMarkup(
-      <StatusTag {...standby} isOn onWakeUp={() => {}} wakeError="Connection lost" />
-    );
+  it('offers to retry a failed wake even if the first attempt already enabled motors', () => {
+    const html = render({ isOn: true, powerControl: { ...control, error: 'Connection lost' } });
     expect(html).toContain('Wake failed');
-    expect(html).toMatch(/<button\b[^>]*>.*?Retry wake up.*?<\/button>/s);
+    expect(html).toMatch(/<button\b[^>]*aria-label="Retry wake up"/);
+  });
+
+  it('keeps the plain status when there is no motor reading', () => {
+    const html = render({ isOn: null, powerControl: { ...control, action: null } });
+    expect(html).toContain('>Connected<');
+    expect(html).not.toContain('<button');
   });
 });

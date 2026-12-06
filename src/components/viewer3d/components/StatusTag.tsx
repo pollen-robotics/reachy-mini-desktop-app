@@ -1,8 +1,8 @@
-import { Box, Button, Typography } from '@mui/material';
+import { Box, IconButton, Tooltip, Typography } from '@mui/material';
 import CircleIcon from '@mui/icons-material/Circle';
-import WbSunnyOutlinedIcon from '@mui/icons-material/WbSunnyOutlined';
+import ReachyHeadIcon from './ReachyHeadIcon';
 import { ROBOT_STATUS } from '../../../constants/robotStatus';
-import type { BusyReason, RobotStatus } from '../../../types/robot';
+import type { BusyReason, PowerAction, RobotStatus } from '../../../types/robot';
 import {
   useAppPalette,
   TYPO,
@@ -11,6 +11,8 @@ import {
   BLUR,
   STATUS,
   STATUS_TEXT,
+  ACCENT,
+  accentAlpha,
   hexToRgba,
 } from '@styles';
 
@@ -26,9 +28,12 @@ export interface StatusTagProps {
   isMoving: boolean;
   robotStatus: RobotStatus | null;
   busyReason: BusyReason | null;
-  onWakeUp?: () => void;
-  isWakingUp?: boolean;
-  wakeError?: string | null;
+  powerControl?: {
+    action: PowerAction | null;
+    transition: PowerAction | null;
+    error: string | null;
+    toggle: () => void;
+  };
   /** @deprecated Theme mode is now read from `useAppPalette()`. Prop kept for back-compat but ignored. */
   darkMode?: boolean;
 }
@@ -56,8 +61,15 @@ const BORDER_BY_COLOR: Record<string, string> = {
 function resolveStatus(props: StatusTagProps): StatusTagInfo {
   const { isActive, isOn, isMoving, robotStatus, busyReason } = props;
 
-  if (props.isWakingUp) return { label: 'Waking up…', color: STATUS.info, animated: true };
-  if (props.wakeError && props.onWakeUp) return { label: 'Wake failed', color: STATUS.error };
+  const power = props.powerControl;
+  if (power?.transition)
+    return {
+      label: power.transition === 'wake' ? 'Waking up…' : 'Going to sleep…',
+      color: STATUS.info,
+      animated: true,
+    };
+  if (power?.action && power.error)
+    return { label: power.action === 'wake' ? 'Wake failed' : 'Sleep failed', color: STATUS.error };
 
   if (robotStatus) {
     switch (robotStatus) {
@@ -100,6 +112,17 @@ export default function StatusTag(props: StatusTagProps): React.ReactElement {
   const palette = useAppPalette();
   const status = resolveStatus(props);
   const borderColor = BORDER_BY_COLOR[status.color] ?? palette.divider;
+  const power = props.powerControl;
+  const label =
+    power?.action === 'wake'
+      ? power.error
+        ? 'Retry wake up'
+        : 'Wake up'
+      : power?.action === 'sleep'
+        ? power.error
+          ? 'Retry sleep'
+          : 'Put Reachy to sleep'
+        : status.label;
 
   return (
     <Box
@@ -109,53 +132,76 @@ export default function StatusTag(props: StatusTagProps): React.ReactElement {
         left: 12,
         display: 'flex',
         alignItems: 'center',
-        gap: 0.75,
-        px: 1.5,
-        py: 0.75,
-        borderRadius: RADIUS.lg,
-        bgcolor: palette.surfaceCard,
-        border: `1.5px solid ${borderColor}`,
-        backdropFilter: BLUR.md,
-        transition: 'none',
+        gap: 1,
         zIndex: 10,
       }}
     >
-      <CircleIcon
+      {power && props.isOn !== null && (
+        <Tooltip title={label} placement="top" arrow>
+          <span>
+            <IconButton
+              aria-label={label}
+              disabled={!power.action || !!power.transition}
+              onClick={power.toggle}
+              sx={{
+                width: 36,
+                height: 36,
+                p: 0,
+                display: 'flex',
+                bgcolor: palette.surfaceCard,
+                color: ACCENT.main,
+                border: `1px solid ${accentAlpha(palette.isDark ? 0.5 : 0.4)}`,
+                boxShadow: palette.shadowSm,
+                '&:hover': { bgcolor: palette.accentSurfaceHover, borderColor: ACCENT.main },
+                '&.Mui-focusVisible': { outline: `2px solid ${ACCENT.main}`, outlineOffset: 2 },
+                '&.Mui-disabled': { color: palette.textMuted },
+              }}
+            >
+              <ReachyHeadIcon asleep={!props.isOn} />
+            </IconButton>
+          </span>
+        </Tooltip>
+      )}
+      <Box
         sx={{
-          fontSize: 7,
-          color: status.color,
-          ...(status.animated && {
-            animation: 'pulse-dot 1.5s ease-in-out infinite',
-            '@keyframes pulse-dot': {
-              '0%, 100%': { opacity: 1, transform: 'scale(1)' },
-              '50%': { opacity: 0.6, transform: 'scale(1.3)' },
-            },
-          }),
-        }}
-      />
-      <Typography
-        role="status"
-        title={props.wakeError || undefined}
-        sx={{
-          fontSize: TYPO.xs,
-          fontWeight: FONT_WEIGHT.semibold,
-          color: status.color,
-          letterSpacing: '0.2px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 0.75,
+          px: 1.5,
+          py: 0.75,
+          borderRadius: RADIUS.lg,
+          bgcolor: palette.surfaceCard,
+          border: `1.5px solid ${borderColor}`,
+          backdropFilter: BLUR.md,
+          transition: 'none',
         }}
       >
-        {status.label}
-      </Typography>
-      {props.onWakeUp && !props.isWakingUp && (
-        <Button
-          size="small"
-          variant="outlined"
-          startIcon={<WbSunnyOutlinedIcon />}
-          onClick={props.onWakeUp}
-          sx={{ ml: 0.5, fontSize: TYPO.xs }}
+        <CircleIcon
+          sx={{
+            fontSize: 7,
+            color: status.color,
+            ...(status.animated && {
+              animation: 'pulse-dot 1.5s ease-in-out infinite',
+              '@keyframes pulse-dot': {
+                '0%, 100%': { opacity: 1, transform: 'scale(1)' },
+                '50%': { opacity: 0.6, transform: 'scale(1.3)' },
+              },
+            }),
+          }}
+        />
+        <Typography
+          role="status"
+          title={power?.error || undefined}
+          sx={{
+            fontSize: TYPO.xs,
+            fontWeight: FONT_WEIGHT.semibold,
+            color: status.color,
+            letterSpacing: '0.2px',
+          }}
         >
-          {props.wakeError ? 'Retry wake up' : 'Wake up'}
-        </Button>
-      )}
+          {status.label}
+        </Typography>
+      </Box>
     </Box>
   );
 }

@@ -11,7 +11,7 @@ vi.mock('../storeLogger', () => ({
   logCrash: vi.fn(),
 }));
 
-import { createRobotSlice, selectCanWake } from '../slices/robotSlice';
+import { createRobotSlice, selectCanWake, selectCanSleep } from '../slices/robotSlice';
 import { ROBOT_STATUS, BUSY_REASON } from '../../constants/robotStatus';
 
 const S = ROBOT_STATUS;
@@ -38,6 +38,24 @@ describe('wake availability', () => {
     expect(selectCanWake(store.getState())).toBe(true);
   });
 
+  it('swaps available actions on unsolicited telemetry in either direction', () => {
+    for (const mode of ['enabled', 'disabled', 'enabled']) {
+      store.getState().setRobotStateFull({ data: { control_mode: mode } });
+      expect(selectCanWake(store.getState())).toBe(mode === 'disabled');
+      expect(selectCanSleep(store.getState())).toBe(mode === 'enabled');
+    }
+  });
+
+  it.each([true, false])(
+    'resumes from a completed sleep when an external client wakes the robot (safe=%s)',
+    safe => {
+      store.getState().transitionTo.sleeping({ safeToShutdown: safe });
+      store.getState().setRobotStateFull({ data: { control_mode: 'enabled' } });
+      expect(store.getState().robotStatus).toBe(safe ? S.READY : S.SLEEPING);
+      expect(selectCanSleep(store.getState())).toBe(safe);
+    }
+  );
+
   it.each(['enabled', 'gravity_compensation', null])('does not offer wake in mode %s', mode => {
     store.setState({ robotStateFull: { data: { control_mode: mode } } });
     expect(selectCanWake(store.getState())).toBe(false);
@@ -54,6 +72,8 @@ describe('wake availability', () => {
   ])('waits until the robot is available (%j)', state => {
     store.setState(state);
     expect(selectCanWake(store.getState())).toBe(false);
+    store.setState({ robotStateFull: { data: { control_mode: 'enabled' } } });
+    expect(selectCanSleep(store.getState())).toBe(false);
   });
 
   it('only permits an enabled motor mode when recovering from a failed wake', () => {

@@ -218,7 +218,7 @@ export function useRobotStateWebSocket(isActive: boolean): UseRobotStateWebSocke
         };
 
         ws.onmessage = (event: MessageEvent<string>) => {
-          if (!isMountedRef.current) return;
+          if (!isMountedRef.current || wsRef.current !== ws) return;
 
           try {
             const data = JSON.parse(event.data) as DaemonStateMessage;
@@ -232,11 +232,15 @@ export function useRobotStateWebSocket(isActive: boolean): UseRobotStateWebSocke
           // Errors surface through onclose with a non-1000 code.
         };
 
-        ws.onclose = (event: CloseEvent) => {
+        ws.onclose = () => {
+          if (!isMountedRef.current || wsRef.current !== ws) return;
           wsRef.current = null;
-
-          if (!isMountedRef.current) return;
-          if (event.code === 1000) return;
+          // Keep the last pose for the viewer, but don't offer power actions from stale telemetry.
+          setRobotStateFullRef.current(previous =>
+            previous.data
+              ? { ...previous, data: { ...previous.data, control_mode: null } }
+              : previous
+          );
 
           const delay = computeReconnectDelay(reconnectAttemptsRef.current);
           reconnectAttemptsRef.current++;

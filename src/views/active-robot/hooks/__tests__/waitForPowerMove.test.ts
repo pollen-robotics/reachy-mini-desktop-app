@@ -3,7 +3,7 @@ import type {
   DaemonEventBusInstance,
   DaemonEventHandler,
 } from '../../../../hooks/daemon/useDaemonEventBus';
-import { waitForWakeUp } from '../waitForWakeUp';
+import { waitForPowerMove, waitForReportedMode } from '../waitForPowerMove';
 
 const listeners = new Set<DaemonEventHandler>();
 const events: DaemonEventBusInstance = {
@@ -22,9 +22,21 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('wake-up confirmation', () => {
+describe('sleep and wake movement confirmation', () => {
+  it('waits for the disabled state frame when sleep finishes before telemetry catches up', async () => {
+    const confirmed = vi.fn();
+    const pending = waitForReportedMode(events, 'disabled', new AbortController().signal).then(
+      confirmed
+    );
+    events.emit('robot:state:updated', { data: { control_mode: 'enabled' } });
+    await Promise.resolve();
+    expect(confirmed).not.toHaveBeenCalled();
+    events.emit('robot:state:updated', { data: { control_mode: 'disabled' } });
+    await pending;
+    expect(confirmed).toHaveBeenCalledOnce();
+  });
   it('accepts a completion from the existing movement stream before the POST returns its ID', async () => {
-    await waitForWakeUp(
+    await waitForPowerMove(
       events,
       async () => {
         completed('ours');
@@ -35,7 +47,7 @@ describe('wake-up confirmation', () => {
   });
 
   it('ignores another movement and reports the reason if our own move fails', async () => {
-    const result = waitForWakeUp(
+    const result = waitForPowerMove(
       events,
       async () => ({ uuid: 'ours' }),
       new AbortController().signal
@@ -52,7 +64,7 @@ describe('wake-up confirmation', () => {
 
   it('reports an unconfirmed move when its completion never arrives', async () => {
     vi.useFakeTimers();
-    const result = waitForWakeUp(
+    const result = waitForPowerMove(
       events,
       async () => ({ uuid: 'ours' }),
       new AbortController().signal
@@ -64,7 +76,7 @@ describe('wake-up confirmation', () => {
 
   it('releases the listener when the view closes', async () => {
     const controller = new AbortController();
-    const result = waitForWakeUp(events, async () => ({ uuid: 'ours' }), controller.signal);
+    const result = waitForPowerMove(events, async () => ({ uuid: 'ours' }), controller.signal);
     controller.abort();
     await expect(result).rejects.toThrow();
   });

@@ -123,7 +123,7 @@ function ActiveRobotView({
 
   // Get complete robot state from daemon API
   const { isOn, isMoving } = useRobotPowerState(isActive);
-  const { wakeUp, canWake, isTransitioning: isWakingUp, error: wakeError } = useWakeSleep();
+  const powerControl = useWakeSleep();
 
   // ✅ Centralized app logs system - listens to sidecar stdout/stderr and adds to store
   useAppLogs(currentAppName, isAppRunning);
@@ -564,9 +564,7 @@ function ActiveRobotView({
                 isMoving={isMoving}
                 robotStatus={robotStatus}
                 busyReason={busyReason}
-                onWakeUp={canWake ? wakeUp : undefined}
-                isWakingUp={isWakingUp}
-                wakeError={wakeError}
+                powerControl={powerControl}
               />
 
               {/* Power Button - top left corner (sleep + disable motors + kill daemon) */}

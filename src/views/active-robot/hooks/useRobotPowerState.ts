@@ -25,25 +25,22 @@ export function useRobotPowerState(isActive: boolean): RobotPowerState {
   const DAEMON_CONFIG = api.config as {
     MOVEMENT: { MOVEMENT_DETECTION_TIMEOUT: number };
   };
-  const [powerState, setPowerState] = useState<RobotPowerState>({
-    isOn: null,
-    isMoving: false,
-  });
+  const mode = isActive ? robotStateFull?.data?.control_mode : null;
+  const isOn = mode === 'enabled' ? true : mode === 'disabled' ? false : null;
+  const [isMoving, setIsMoving] = useState(false);
 
   const lastPositionsRef = useRef<LastPositions | null>(null);
   const movementTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (!isActive || !robotStateFull || !robotStateFull.data) {
-      setPowerState({ isOn: null, isMoving: false });
+      setIsMoving(false);
       return;
     }
 
     const data = robotStateFull.data;
 
-    const motorsOn = data.control_mode === 'enabled';
-
-    let isMoving = false;
+    let moved = false;
 
     if (data.body_yaw !== undefined && data.antennas_position) {
       const currentPositions: LastPositions = {
@@ -62,13 +59,13 @@ export function useRobotPowerState(isActive: boolean): RobotPowerState {
             : 0;
 
         if (yawDiff > 0.01 || antennaDiff > 0.01) {
-          isMoving = true;
+          moved = true;
 
           if (movementTimeoutRef.current) {
             clearTimeout(movementTimeoutRef.current);
           }
           movementTimeoutRef.current = setTimeout(() => {
-            setPowerState(prev => ({ ...prev, isMoving: false }));
+            setIsMoving(false);
           }, DAEMON_CONFIG.MOVEMENT.MOVEMENT_DETECTION_TIMEOUT);
         }
       }
@@ -76,20 +73,14 @@ export function useRobotPowerState(isActive: boolean): RobotPowerState {
       lastPositionsRef.current = currentPositions;
     }
 
-    setPowerState(prev => {
-      const newState: RobotPowerState = { isOn: motorsOn, isMoving: isMoving };
-      if (prev.isOn === newState.isOn && prev.isMoving === newState.isMoving) {
-        return prev;
-      }
-      return newState;
-    });
+    setIsMoving(moved);
 
     return () => {
       if (movementTimeoutRef.current) {
         clearTimeout(movementTimeoutRef.current);
       }
     };
-  }, [isActive, robotStateFull]);
+  }, [isActive, robotStateFull, DAEMON_CONFIG.MOVEMENT.MOVEMENT_DETECTION_TIMEOUT]);
 
-  return powerState;
+  return { isOn, isMoving };
 }
