@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import useAppStore from '../../store/useAppStore';
+import { useDaemonEventBus } from '../daemon/useDaemonEventBus';
 import {
   getMoveUpdatesWsUrl,
   buildApiUrl,
@@ -12,7 +13,7 @@ import {
  */
 type MoveUpdateType = 'move_started' | 'move_completed' | 'move_failed' | 'move_cancelled';
 
-interface MoveUpdate {
+export interface MoveUpdate {
   type: MoveUpdateType;
   uuid: string;
   details?: string;
@@ -41,6 +42,7 @@ type TimeoutId = ReturnType<typeof setTimeout>;
  * - 🎯 Instant notification when moves complete
  */
 export function useActiveMoves(isActive: boolean): void {
+  const events = useDaemonEventBus();
   const { setActiveMoves, isDaemonCrashed } = useAppStore();
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<TimeoutId | null>(null);
@@ -146,6 +148,7 @@ export function useActiveMoves(isActive: boolean): void {
               data.type === 'move_failed' ||
               data.type === 'move_cancelled'
             ) {
+              events.emit('robot:move:finished', data);
               setActiveMoves(prev => (prev as ActiveMove[]).filter(m => m.uuid !== data.uuid));
             }
           } catch {
@@ -194,5 +197,5 @@ export function useActiveMoves(isActive: boolean): void {
         reconnectTimeoutRef.current = null;
       }
     };
-  }, [isActive, isDaemonCrashed, setActiveMoves]);
+  }, [isActive, isDaemonCrashed, setActiveMoves, events]);
 }

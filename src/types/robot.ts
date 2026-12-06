@@ -61,6 +61,7 @@ export type PassiveJoints = number[];
 export type Antennas = [number, number];
 
 export type ControlMode = 'position' | 'compliant' | 'torque' | string;
+export type PowerAction = 'wake' | 'sleep';
 
 export interface DoA {
   /** Angle in degrees, relative to the front of the robot. */

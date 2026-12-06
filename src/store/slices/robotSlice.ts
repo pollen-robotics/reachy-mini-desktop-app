@@ -54,6 +54,32 @@ export const selectIsReady = (state: AppState): boolean =>
   !state.isInstalling &&
   !state.isStoppingApp;
 
+function canChangeMotorState(state: AppState): boolean {
+  return (
+    (state.robotStatus === ROBOT_STATUS.READY || state.robotStatus === ROBOT_STATUS.SLEEPING) &&
+    !state.hardwareError &&
+    !selectIsBusy(state) &&
+    state.activeMoves.length === 0
+  );
+}
+
+export function selectCanWake(state: AppState, retryWithMotorsOn = false): boolean {
+  const mode = state.robotStateFull.data?.control_mode;
+  return (
+    canChangeMotorState(state) && (mode === 'disabled' || (retryWithMotorsOn && mode === 'enabled'))
+  );
+}
+
+export function selectCanSleep(state: AppState): boolean {
+  return (
+    canChangeMotorState(state) &&
+    state.robotStatus === ROBOT_STATUS.READY &&
+    state.robotStateFull.data?.control_mode === 'enabled' &&
+    state.rightPanelView !== 'controller' &&
+    state.rightPanelView !== 'expressions'
+  );
+}
+
 // ============================================================================
 // INITIAL STATE
 // ============================================================================
@@ -330,13 +356,23 @@ export const createRobotSlice: StateCreator<AppState, [], [], RobotSlice> = (set
     // ROBOT STATE POLLING
     // ========================================================================
 
-    setRobotStateFull: (value: RobotStateFull | ((prev: RobotStateFull) => RobotStateFull)) =>
-      set(state => {
-        if (typeof value === 'function') {
-          return { robotStateFull: value(state.robotStateFull) };
-        }
-        return { robotStateFull: value };
-      }),
+    setRobotStateFull: (value: RobotStateFull | ((prev: RobotStateFull) => RobotStateFull)) => {
+      const previous = get().robotStateFull;
+      const next = typeof value === 'function' ? value(previous) : value;
+      set({ robotStateFull: next });
+      // An external client can wake the robot after an explicit sleep, including on reconnect.
+      const state = get();
+      if (
+        state.robotStatus === ROBOT_STATUS.SLEEPING &&
+        state.safeToShutdown &&
+        previous.data?.control_mode !== 'enabled' &&
+        next.data?.control_mode === 'enabled' &&
+        !state.hardwareError &&
+        !selectIsBusy(state)
+      ) {
+        state.transitionTo.ready();
+      }
+    },
 
     setActiveMoves: value =>
       set(state => {

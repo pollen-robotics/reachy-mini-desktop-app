@@ -4,6 +4,7 @@ import useDaemonLogStream from '../../hooks/useDaemonLogStream';
 import { logInfo } from '../../utils/logging';
 import FullscreenOverlayUntyped from '../../components/FullscreenOverlay';
 import Viewer3DUntyped from '../../components/viewer3d';
+import StatusTag from '../../components/viewer3d/components/StatusTag';
 import CameraFeed from './camera/CameraFeed';
 import { ViewportSwapper } from './layout';
 import { NfcControl } from './nfc';
@@ -36,11 +37,6 @@ const FullscreenOverlay = FullscreenOverlayUntyped as unknown as React.FC<{
 const Viewer3D = Viewer3DUntyped as unknown as React.FC<{
   isActive?: boolean;
   forceLoad?: boolean;
-  showStatusTag?: boolean;
-  isOn?: boolean | null;
-  isMoving?: boolean;
-  robotStatus?: unknown;
-  busyReason?: unknown;
   hideCameraFeed?: boolean;
 }>;
 const LogConsole = LogConsoleUntyped as unknown as React.FC<{
@@ -52,7 +48,7 @@ const LogConsole = LogConsoleUntyped as unknown as React.FC<{
   fullSize?: boolean;
   onExpand?: () => void;
 }>;
-import { useRobotPowerState, useRobotMovementStatus } from './hooks';
+import { useRobotPowerState, useRobotMovementStatus, useWakeSleep } from './hooks';
 import { useAudioControls } from './audio/hooks';
 import { useAppLogs, useApps, useAppHandlers } from './application-store/hooks';
 import { useActiveRobotContext } from './context';
@@ -127,6 +123,7 @@ function ActiveRobotView({
 
   // Get complete robot state from daemon API
   const { isOn, isMoving } = useRobotPowerState(isActive);
+  const powerControl = useWakeSleep();
 
   // ✅ Centralized app logs system - listens to sidecar stdout/stderr and adds to store
   useAppLogs(currentAppName, isAppRunning);
@@ -555,21 +552,19 @@ function ActiveRobotView({
               }}
             >
               <ViewportSwapper
-                view3D={
-                  <Viewer3D
-                    isActive={isActive}
-                    forceLoad={true}
-                    showStatusTag={true}
-                    isOn={isOn}
-                    isMoving={isMoving}
-                    robotStatus={robotStatus}
-                    busyReason={busyReason}
-                    hideCameraFeed={true}
-                  />
-                }
+                view3D={<Viewer3D isActive={isActive} forceLoad={true} hideCameraFeed={true} />}
                 viewCamera={<CameraFeed width={640} height={480} isLarge={true} />}
                 onSwap={setViewsSwapped}
                 smallViewportAccessory={<NfcControl disabled={viewsSwapped} />}
+              />
+
+              <StatusTag
+                isActive={isActive}
+                isOn={isOn}
+                isMoving={isMoving}
+                robotStatus={robotStatus}
+                busyReason={busyReason}
+                powerControl={powerControl}
               />
 
               {/* Power Button - top left corner (sleep + disable motors + kill daemon) */}
