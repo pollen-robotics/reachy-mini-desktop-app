@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import {
   DAEMON_CONFIG,
   fetchWithTimeout,
@@ -6,8 +6,11 @@ import {
   getMoveUpdatesWsUrl,
 } from '../../../config/daemon';
 import useAppStore from '../../../store/useAppStore';
+import { selectCanWake } from '../../../store/slices/robotSlice';
 import { ROBOT_STATUS } from '../../../constants/robotStatus';
 import { telemetry } from '../../../utils/telemetry';
+import { useDaemonEventBus } from '../../../hooks/daemon/useDaemonEventBus';
+import { waitForWakeUp } from './waitForWakeUp';
 
 type TimeoutId = ReturnType<typeof setTimeout>;
 
@@ -28,6 +31,7 @@ export interface UseWakeSleepResult {
   isAwake: boolean;
   isTransitioning: boolean;
   canToggle: boolean;
+  canWake: boolean;
   error: string | null;
   wakeUp: () => Promise<boolean>;
   goToSleep: () => Promise<boolean>;
@@ -44,10 +48,17 @@ export interface UseWakeSleepResult {
  * - Polling for animation completion via WebSocket
  */
 export function useWakeSleep(): UseWakeSleepResult {
-  const { robotStatus, transitionTo, isStoppingApp, safeToShutdown, setWakeSleepTransitioning } =
-    useAppStore();
+  const robotStatus = useAppStore(state => state.robotStatus);
+  const transitionTo = useAppStore(state => state.transitionTo);
+  const isStoppingApp = useAppStore(state => state.isStoppingApp);
+  const safeToShutdown = useAppStore(state => state.safeToShutdown);
+  const setWakeSleepTransitioning = useAppStore(state => state.setWakeSleepTransitioning);
+  const events = useDaemonEventBus();
   const [isTransitioning, setIsTransitioning] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [retryWithMotorsOn, setRetryWithMotorsOn] = useState(false);
+  const wakeRequest = useRef<AbortController | null>(null);
+  const canWake = useAppStore(state => selectCanWake(state, retryWithMotorsOn)) && !isTransitioning;
 
   // Ref to track active WebSocket for cleanup
   const wsRef = useRef<WebSocket | null>(null);
@@ -61,29 +72,24 @@ export function useWakeSleep(): UseWakeSleepResult {
     [setWakeSleepTransitioning]
   );
 
-  // Optimistic UI state - toggle appears checked immediately on wake click
-  const [optimisticAwake, setOptimisticAwake] = useState<boolean>(false);
-
   // Derived states
   const isSleeping = robotStatus === ROBOT_STATUS.SLEEPING;
-  const isAwake = robotStatus === ROBOT_STATUS.READY || robotStatus === ROBOT_STATUS.BUSY;
+  const motorsEnabled = useAppStore(state => state.robotStateFull.data?.control_mode === 'enabled');
+  const isAwake =
+    (robotStatus === ROBOT_STATUS.READY && motorsEnabled) || robotStatus === ROBOT_STATUS.BUSY;
   // Disable toggle when: transitioning, app is stopping, not safe to shutdown (sleep transition), or robot not in valid state
   const canToggle =
     !isTransitioning &&
     !isStoppingApp &&
     (isSleeping ? safeToShutdown : robotStatus === ROBOT_STATUS.READY);
 
-  // For UI display: use optimistic state during wake transition
-  const displayAwake = optimisticAwake || isAwake;
-  const displaySleeping = !displayAwake;
-
   /**
    * Enable motors via API
    */
-  const enableMotors = useCallback(async (): Promise<unknown> => {
+  const enableMotors = useCallback(async (signal: AbortSignal): Promise<void> => {
     const response = await fetchWithTimeout(
       buildApiUrl('/api/motors/set_mode/enabled'),
-      { method: 'POST' },
+      { method: 'POST', signal },
       DAEMON_CONFIG.TIMEOUTS.COMMAND,
       { label: 'Enable motors' }
     );
@@ -91,17 +97,6 @@ export function useWakeSleep(): UseWakeSleepResult {
     if (!response.ok) {
       throw new Error('Failed to enable motors');
     }
-
-    // Verify motor status
-    const statusResponse = await fetchWithTimeout(
-      buildApiUrl('/api/motors/status'),
-      { method: 'GET' },
-      DAEMON_CONFIG.TIMEOUTS.COMMAND,
-      { label: 'Check motor status' }
-    );
-    const status = await statusResponse.json();
-
-    return status;
   }, []);
 
   /**
@@ -123,21 +118,24 @@ export function useWakeSleep(): UseWakeSleepResult {
   /**
    * Play wake_up animation via API
    */
-  const playWakeUpAnimation = useCallback(async (): Promise<MovePlayResponse> => {
-    const response = await fetchWithTimeout(
-      buildApiUrl('/api/move/play/wake_up'),
-      { method: 'POST' },
-      DAEMON_CONFIG.TIMEOUTS.COMMAND,
-      { label: 'Wake up animation' }
-    );
+  const playWakeUpAnimation = useCallback(
+    async (signal: AbortSignal): Promise<MovePlayResponse> => {
+      const response = await fetchWithTimeout(
+        buildApiUrl('/api/move/play/wake_up'),
+        { method: 'POST', signal },
+        DAEMON_CONFIG.TIMEOUTS.COMMAND,
+        { label: 'Wake up animation' }
+      );
 
-    if (!response.ok) {
-      throw new Error('Failed to play wake_up animation');
-    }
+      if (!response.ok) {
+        throw new Error('Failed to play wake_up animation');
+      }
 
-    const data = (await response.json()) as MovePlayResponse;
-    return data;
-  }, []);
+      const data = (await response.json()) as MovePlayResponse;
+      return data;
+    },
+    []
+  );
 
   /**
    * Play goto_sleep animation via API
@@ -269,53 +267,88 @@ export function useWakeSleep(): UseWakeSleepResult {
     }
   }, []);
 
+  useEffect(
+    () => () => {
+      if (wakeRequest.current) {
+        wakeRequest.current.abort();
+        useAppStore.getState().setWakeSleepTransitioning(false);
+      }
+    },
+    []
+  );
+
   /**
    * Wake up the robot
    */
   const wakeUp = useCallback(async (): Promise<boolean> => {
-    if (!canToggle || !isSleeping) {
-      console.warn('Cannot wake up: invalid state');
+    if (wakeRequest.current || !selectCanWake(useAppStore.getState(), retryWithMotorsOn))
       return false;
-    }
 
+    const controller = new AbortController();
+    wakeRequest.current = controller;
+    const { signal } = controller;
     setTransitioningState(true);
-    setOptimisticAwake(true);
     setError(null);
 
     try {
-      await enableMotors();
-
-      await new Promise<void>(resolve => setTimeout(resolve, 300));
-
-      const moveData = await playWakeUpAnimation();
-      const moveUuid = moveData?.uuid;
-
-      await waitForMoveCompletion(moveUuid, 10000);
-
-      transitionTo.ready();
+      const owner = await fetchWithTimeout(
+        buildApiUrl('/api/daemon/robot-app-lock-status'),
+        { signal },
+        DAEMON_CONFIG.TIMEOUTS.COMMAND
+      );
+      if (owner.status !== 404) {
+        if (!owner.ok) throw new Error('Could not check who is controlling Reachy.');
+        if ((await owner.json()).state !== 'free')
+          throw new Error('Another app is controlling Reachy.');
+      }
+      const readMotorMode = async () => {
+        const response = await fetchWithTimeout(
+          buildApiUrl('/api/motors/status'),
+          { signal },
+          DAEMON_CONFIG.TIMEOUTS.COMMAND
+        );
+        if (!response.ok) throw new Error('Could not read the motor mode.');
+        return (await response.json()).mode;
+      };
+      const mode = await readMotorMode();
+      if (mode === 'disabled') {
+        setRetryWithMotorsOn(true);
+        await enableMotors(signal);
+        await new Promise<void>(resolve => setTimeout(resolve, 300));
+      } else if (!(retryWithMotorsOn && mode === 'enabled')) {
+        throw new Error('Reachy is no longer in standby.');
+      }
+      await waitForWakeUp(events, () => playWakeUpAnimation(signal), signal);
+      // The desktop already streams the motor mode. Only query it if that stream hasn't caught up.
+      if (
+        useAppStore.getState().robotStateFull.data?.control_mode !== 'enabled' &&
+        (await readMotorMode()) !== 'enabled'
+      )
+        throw new Error('The motors are still disabled.');
+      if (useAppStore.getState().robotStatus === ROBOT_STATUS.SLEEPING) transitionTo.ready();
+      setRetryWithMotorsOn(false);
 
       telemetry.robotWakeUp();
 
       return true;
     } catch (err) {
-      console.error('Wake up error:', err);
-      setError(err instanceof Error ? err.message : String(err));
-      setOptimisticAwake(false);
+      if (!signal.aborted) {
+        const message = err instanceof Error ? err.message : String(err);
+        setError(message);
+        useAppStore.getState().showToast(message, 'error');
+      }
       return false;
     } finally {
-      setTransitioningState(false);
-      setOptimisticAwake(false);
-      cleanupWebSocket();
+      wakeRequest.current = null;
+      if (!signal.aborted) setTransitioningState(false);
     }
   }, [
-    canToggle,
-    isSleeping,
+    retryWithMotorsOn,
     enableMotors,
     playWakeUpAnimation,
-    waitForMoveCompletion,
+    events,
     transitionTo,
     setTransitioningState,
-    cleanupWebSocket,
   ]);
 
   /**
@@ -369,18 +402,16 @@ export function useWakeSleep(): UseWakeSleepResult {
    * Toggle between wake and sleep states
    */
   const toggle = useCallback(async (): Promise<boolean> => {
-    if (isSleeping) {
-      return wakeUp();
-    } else {
-      return goToSleep();
-    }
-  }, [isSleeping, wakeUp, goToSleep]);
+    if (canWake) return wakeUp();
+    return isAwake && canToggle ? goToSleep() : false;
+  }, [canWake, isAwake, canToggle, wakeUp, goToSleep]);
 
   return {
-    isSleeping: displaySleeping,
-    isAwake: displayAwake,
+    isSleeping: !isAwake,
+    isAwake,
     isTransitioning,
     canToggle,
+    canWake,
     error,
 
     wakeUp,

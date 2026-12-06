@@ -11,7 +11,7 @@ vi.mock('../storeLogger', () => ({
   logCrash: vi.fn(),
 }));
 
-import { createRobotSlice } from '../slices/robotSlice';
+import { createRobotSlice, selectCanWake } from '../slices/robotSlice';
 import { ROBOT_STATUS, BUSY_REASON } from '../../constants/robotStatus';
 
 const S = ROBOT_STATUS;
@@ -23,6 +23,45 @@ function createTestStore() {
 let store;
 beforeEach(() => {
   store = createTestStore();
+});
+
+describe('wake availability', () => {
+  beforeEach(() => {
+    store.getState().startConnection('usb');
+    store.getState().transitionTo.ready();
+    store.setState({ robotStateFull: { data: { control_mode: 'disabled' } } });
+  });
+
+  it('offers wake when the connected robot independently goes into standby', () => {
+    expect(selectCanWake(store.getState())).toBe(true);
+    store.getState().transitionTo.sleeping({ safeToShutdown: true });
+    expect(selectCanWake(store.getState())).toBe(true);
+  });
+
+  it.each(['enabled', 'gravity_compensation', null])('does not offer wake in mode %s', mode => {
+    store.setState({ robotStateFull: { data: { control_mode: mode } } });
+    expect(selectCanWake(store.getState())).toBe(false);
+  });
+
+  it.each([
+    { isAppRunning: true },
+    { isWakeSleepTransitioning: true },
+    { hardwareError: 'Motor failure' },
+    { robotStatus: S.STOPPING },
+    { robotStatus: S.DISCONNECTED },
+    { robotStatus: S.SLEEPING, safeToShutdown: false },
+    { activeMoves: [{ uuid: 'other-move' }] },
+  ])('waits until the robot is available (%j)', state => {
+    store.setState(state);
+    expect(selectCanWake(store.getState())).toBe(false);
+  });
+
+  it('only permits an enabled motor mode when recovering from a failed wake', () => {
+    store.setState({ robotStateFull: { data: { control_mode: 'enabled' } } });
+    expect(selectCanWake(store.getState(), true)).toBe(true);
+    store.setState({ isAppRunning: true });
+    expect(selectCanWake(store.getState(), true)).toBe(false);
+  });
 });
 
 // ============================================================================

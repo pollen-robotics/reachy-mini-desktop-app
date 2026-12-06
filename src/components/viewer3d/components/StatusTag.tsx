@@ -1,5 +1,6 @@
-import { Box, Typography } from '@mui/material';
+import { Box, Button, Typography } from '@mui/material';
 import CircleIcon from '@mui/icons-material/Circle';
+import WbSunnyOutlinedIcon from '@mui/icons-material/WbSunnyOutlined';
 import { ROBOT_STATUS } from '../../../constants/robotStatus';
 import type { BusyReason, RobotStatus } from '../../../types/robot';
 import {
@@ -25,6 +26,9 @@ export interface StatusTagProps {
   isMoving: boolean;
   robotStatus: RobotStatus | null;
   busyReason: BusyReason | null;
+  onWakeUp?: () => void;
+  isWakingUp?: boolean;
+  wakeError?: string | null;
   /** @deprecated Theme mode is now read from `useAppPalette()`. Prop kept for back-compat but ignored. */
   darkMode?: boolean;
 }
@@ -51,6 +55,9 @@ const BORDER_BY_COLOR: Record<string, string> = {
 
 function resolveStatus(props: StatusTagProps): StatusTagInfo {
   const { isActive, isOn, isMoving, robotStatus, busyReason } = props;
+
+  if (props.isWakingUp) return { label: 'Waking up…', color: STATUS.info, animated: true };
+  if (props.wakeError && props.onWakeUp) return { label: 'Wake failed', color: STATUS.error };
 
   if (robotStatus) {
     switch (robotStatus) {
@@ -127,6 +134,8 @@ export default function StatusTag(props: StatusTagProps): React.ReactElement {
         }}
       />
       <Typography
+        role="status"
+        title={props.wakeError || undefined}
         sx={{
           fontSize: TYPO.xs,
           fontWeight: FONT_WEIGHT.semibold,
@@ -136,6 +145,17 @@ export default function StatusTag(props: StatusTagProps): React.ReactElement {
       >
         {status.label}
       </Typography>
+      {props.onWakeUp && !props.isWakingUp && (
+        <Button
+          size="small"
+          variant="outlined"
+          startIcon={<WbSunnyOutlinedIcon />}
+          onClick={props.onWakeUp}
+          sx={{ ml: 0.5, fontSize: TYPO.xs }}
+        >
+          {props.wakeError ? 'Retry wake up' : 'Wake up'}
+        </Button>
+      )}
     </Box>
   );
 }

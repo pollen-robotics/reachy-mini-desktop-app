@@ -13,6 +13,8 @@ import { Box, CircularProgress, Typography } from '@mui/material';
 import ActiveRobotModule from '../views/active-robot/ActiveRobotModule';
 import type { ActiveRobotContextConfig } from '../hooks/adapters/activeRobotContextTypes';
 import { useWebActiveRobotAdapter } from '../hooks/useWebActiveRobotAdapter';
+import { useRobotStateWebSocket } from '../hooks/robot/useRobotStateWebSocket';
+import { useActiveMoves } from '../hooks/robot/useActiveMoves';
 import useAppStore from '../store/useAppStore';
 import { ROBOT_STATUS } from '../constants/robotStatus';
 import type { FullAppState } from '../store/useStore';
@@ -37,6 +39,8 @@ export default function WebApp(): React.ReactElement {
   const isActive = useAppStore((state: FullAppState) => state.isActive);
   const isCommandRunning = useAppStore((state: FullAppState) => state.isCommandRunning);
   const logs = useAppStore((state: FullAppState) => state.logs);
+  useRobotStateWebSocket(isActive);
+  useActiveMoves(isActive);
 
   // The web adapter intentionally omits Tauri-only window methods
   // (addOpenWindow, removeOpenWindow, isWindowOpen) since they are no-ops in
@@ -72,8 +76,8 @@ export default function WebApp(): React.ReactElement {
               };
               if (store.robotStatus === ROBOT_STATUS.DISCONNECTED) {
                 store.startConnection('web', {});
+                store.transitionTo.ready();
               }
-              store.transitionTo.ready();
             }
           } else {
             setError(`Daemon is ${data.state}. Please start the daemon first.`);

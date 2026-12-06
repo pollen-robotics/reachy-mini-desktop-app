@@ -54,6 +54,17 @@ export const selectIsReady = (state: AppState): boolean =>
   !state.isInstalling &&
   !state.isStoppingApp;
 
+export function selectCanWake(state: AppState, retryWithMotorsOn = false): boolean {
+  const mode = state.robotStateFull.data?.control_mode;
+  return (
+    (state.robotStatus === ROBOT_STATUS.READY || state.robotStatus === ROBOT_STATUS.SLEEPING) &&
+    !state.hardwareError &&
+    !selectIsBusy(state) &&
+    state.activeMoves.length === 0 &&
+    (mode === 'disabled' || (retryWithMotorsOn && mode === 'enabled'))
+  );
+}
+
 // ============================================================================
 // INITIAL STATE
 // ============================================================================
