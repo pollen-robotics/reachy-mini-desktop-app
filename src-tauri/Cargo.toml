@@ -69,3 +69,10 @@ windows = { version = "0.58", features = [
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-cli = "2"
+
+# Used only by tests/http_scope.rs to evaluate the HTTP plugin scope in
+# capabilities/default.json exactly as tauri-plugin-http 2.x does.
+[dev-dependencies]
+urlpattern = "=0.3.0"
+regex = "1"
+url = "2"

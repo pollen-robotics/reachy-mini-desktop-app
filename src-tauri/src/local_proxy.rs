@@ -711,6 +711,15 @@ async fn handle_http(
     Ok(())
 }
 
+/// RFC 6598 shared address space 100.64.0.0/10 (100.64.0.0 - 100.127.255.255).
+/// Used by carrier/campus NAT and overlay networks (NordVPN Meshnet, Tailscale),
+/// so a robot reachable by such an IP is on the user's own network path.
+/// `Ipv4Addr::is_shared` is still unstable, hence the manual mask.
+fn is_cgnat(v4: std::net::Ipv4Addr) -> bool {
+    let [a, b, _, _] = v4.octets();
+    a == 100 && (b & 0b1100_0000) == 0b0100_0000
+}
+
 /// Validate that a host is on a private/local network (prevents SSRF to public hosts).
 fn is_private_network_host(host: &str) -> bool {
     if host == "localhost" || host == "127.0.0.1" || host == "::1" {
@@ -723,7 +732,9 @@ fn is_private_network_host(host: &str) -> bool {
 
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
         return match ip {
-            std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+            std::net::IpAddr::V4(v4) => {
+                v4.is_private() || v4.is_loopback() || v4.is_link_local() || is_cgnat(v4)
+            }
             std::net::IpAddr::V6(v6) => {
                 v6.is_loopback()
                     || v6.segments()[0] == 0xfe80  // link-local
@@ -733,6 +744,25 @@ fn is_private_network_host(host: &str) -> bool {
     }
 
     false
+}
+
+/// Why `host` is not accepted as a proxy target, or `None` when it is.
+/// The message names the host and the allowed rules so a rejection is
+/// diagnosable from the log alone.
+fn private_network_rejection(host: &str) -> Option<String> {
+    if is_private_network_host(host) {
+        return None;
+    }
+    let kind = if host.parse::<std::net::IpAddr>().is_ok() {
+        "IP outside the allowed ranges"
+    } else {
+        "hostname is not localhost or *.local"
+    };
+    Some(format!(
+        "Proxy target must be a local/private network address, got: {host} ({kind}; allowed: \
+         localhost, *.local, loopback, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, \
+         169.254.0.0/16, 100.64.0.0/10, fe80::/10, fc00::/7)"
+    ))
 }
 
 /// Set the target host for the proxy and start the proxy.
@@ -746,11 +776,9 @@ pub async fn set_target_host(state: &Arc<LocalProxyState>, host: String) -> Resu
         return Err("Proxy target host cannot be empty".to_string());
     }
 
-    if !is_private_network_host(&host) {
-        return Err(format!(
-            "Proxy target must be a local/private network address, got: {}",
-            host
-        ));
+    if let Some(reason) = private_network_rejection(&host) {
+        log::warn!("[proxy] Rejected target host: {}", reason);
+        return Err(reason);
     }
 
     // Stop existing proxy first to kill stale connections to the previous host.
@@ -782,4 +810,62 @@ pub async fn clear_target_host(state: &Arc<LocalProxyState>) {
     let mut target = state.target_host.write().await;
     log::info!("[proxy] Target host cleared");
     *target = None;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_existing_private_hosts() {
+        for host in [
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            "reachy-mini.local",
+            "10.42.0.1",
+            "192.168.1.20",
+            "172.16.0.5",
+            "169.254.1.1",
+            "fe80::1",
+            "fd00::1",
+        ] {
+            assert!(is_private_network_host(host), "{host} should be allowed");
+        }
+    }
+
+    #[test]
+    fn accepts_cgnat_shared_address_space() {
+        // RFC 6598 100.64.0.0/10: NordVPN Meshnet, Tailscale, campus/carrier NAT.
+        for host in [
+            "100.100.10.20",
+            "100.64.0.0",
+            "100.64.0.1",
+            "100.127.255.255",
+        ] {
+            assert!(is_private_network_host(host), "{host} should be allowed");
+        }
+    }
+
+    #[test]
+    fn rejects_public_hosts_next_to_cgnat() {
+        for host in [
+            "100.63.255.255",
+            "100.128.0.0",
+            "100.9.1.1",
+            "8.8.8.8",
+            "example.com",
+            "",
+        ] {
+            assert!(!is_private_network_host(host), "{host} should be rejected");
+        }
+    }
+
+    #[test]
+    fn rejection_reason_names_the_host() {
+        let msg = private_network_rejection("100.128.0.1").expect("should be rejected");
+        assert!(msg.contains("100.128.0.1"), "{msg}");
+        assert!(msg.contains("100.64.0.0/10"), "{msg}");
+        assert!(private_network_rejection("100.100.10.20").is_none());
+    }
 }
