@@ -1,8 +1,9 @@
 /**
  * Telemetry Module - Privacy-first analytics for Reachy Mini Control.
  *
- * Uses PostHog for anonymous, aggregated analytics. Can be self-hosted for
- * full data ownership.
+ * DISABLED: PostHog has been removed. All tracking functions are no-ops and
+ * nothing is ever sent to any analytics endpoint. Public API is unchanged so
+ * call sites keep compiling.
  *
  * Usage:
  *
@@ -12,7 +13,6 @@
  * ```
  */
 
-import { PostHog } from 'tauri-plugin-posthog-api';
 import {
   EVENTS,
   validateConnectionMode,
@@ -33,30 +33,14 @@ type DiagnosticSnapshot = ExternalDiagnosticSnapshot;
 // TELEMETRY CONSENT MANAGEMENT
 // ============================================================================
 
-const TELEMETRY_CONSENT_KEY = 'telemetry_enabled';
-
 /**
- * Check if telemetry is enabled (opt-out approach).
- * Default: enabled (user can disable in settings).
+ * Telemetry is permanently disabled (hard kill switch). Always returns false,
+ * which also makes the daemon opt-out sync report "opted out".
  */
-export const isTelemetryEnabled = (): boolean => {
-  try {
-    const stored = localStorage.getItem(TELEMETRY_CONSENT_KEY);
-    return stored === null ? true : (JSON.parse(stored) as boolean);
-  } catch {
-    return true;
-  }
-};
+export const isTelemetryEnabled = (): boolean => false;
 
-export const setTelemetryEnabled = (enabled: boolean): void => {
-  try {
-    localStorage.setItem(TELEMETRY_CONSENT_KEY, JSON.stringify(enabled));
-    if (import.meta.env.DEV) {
-      console.log(`[Telemetry] ${enabled ? 'Enabled' : 'Disabled'}`);
-    }
-  } catch (error) {
-    console.warn('[Telemetry] Failed to save preference:', error);
-  }
+export const setTelemetryEnabled = (_enabled: boolean): void => {
+  // No-op: telemetry cannot be enabled.
 };
 
 // ============================================================================
@@ -126,23 +110,6 @@ export const initTelemetry = async (context: InitTelemetryContext): Promise<void
       daemon_version: context.daemonVersion ?? 'unknown',
     };
 
-    // Disable posthog-js autocapture (clicks, pageviews, pageleaves);
-    // we only want explicitly tracked custom events.
-    try {
-      const ph = (await PostHog.getInstance()) as unknown as {
-        set_config?: (cfg: Record<string, unknown>) => void;
-      };
-      if (ph?.set_config) {
-        ph.set_config({
-          autocapture: false,
-          capture_pageview: false,
-          capture_pageleave: false,
-        });
-      }
-    } catch {
-      // PostHog not ready yet - autocapture will remain on but is non-critical
-    }
-
     if (import.meta.env.DEV) {
       console.log('[Telemetry] Context initialized:', globalContext);
     }
@@ -179,31 +146,8 @@ type EventProps = Record<string, unknown>;
  * Track an event safely (catches errors to avoid breaking the app).
  * Respects user's telemetry consent preference.
  */
-const track = async (event: string, props: EventProps = {}): Promise<void> => {
-  if (!isTelemetryEnabled()) {
-    if (import.meta.env.DEV) {
-      console.log(`[Telemetry] Skipped (disabled): ${event}`);
-    }
-    return;
-  }
-
-  try {
-    const propsWithContext: EventProps = { ...globalContext, ...props };
-
-    const cleanProps = Object.fromEntries(
-      Object.entries(propsWithContext).filter(([, v]) => v !== undefined && v !== null)
-    );
-
-    await PostHog.capture(event, cleanProps);
-
-    if (import.meta.env.DEV) {
-      console.log(`[Telemetry] ${event}`, cleanProps);
-    }
-  } catch (error) {
-    if (import.meta.env.DEV) {
-      console.warn(`[Telemetry] Failed to track ${event}:`, error);
-    }
-  }
+const track = async (_event: string, _props: EventProps = {}): Promise<void> => {
+  // Hard kill switch: never send anything. No analytics client exists.
 };
 
 // ============================================================================

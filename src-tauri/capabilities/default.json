@@ -34,8 +34,6 @@
     "deep-link:default",
     "blec:default",
     "log:default",
-    "posthog:default",
-    "posthog:allow-get-config",
     "os:default",
     {
       "identifier": "http:default",
@@ -49,9 +47,7 @@
         { "url": "http://*.local:*" },
         { "url": "http://*.home:*" },
         { "url": "https://huggingface.co/*" },
-        { "url": "https://httpbin.org/*" },
-        { "url": "https://*.posthog.com/*" },
-        { "url": "https://eu.i.posthog.com/*" }
+        { "url": "https://httpbin.org/*" }
       ]
     }
   ]

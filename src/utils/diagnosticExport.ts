@@ -246,7 +246,7 @@ const getSystemInfo = async (): Promise<SystemInfo> => {
 
 /**
  * Generate a compact diagnostic snapshot for telemetry. Lightweight version of
- * the full report, designed to be sent with error events to PostHog.
+ * the full report, kept local only (never uploaded).
  */
 export const generateDiagnosticSnapshot = (): DiagnosticSnapshot => {
   const state = useAppStore.getState();
@@ -306,7 +306,7 @@ export const generateDiagnosticSnapshot = (): DiagnosticSnapshot => {
           job_id: wirelessUpdate.jobId,
           error: wirelessUpdate.error,
           last_succeeded_at: wirelessUpdate.lastSucceededAt,
-          // Cap the log slice to keep payloads small in PostHog events.
+          // Cap the log slice to keep payloads small.
           recent_logs: (wirelessUpdate.logs ?? []).slice(-30),
         }
       : null,
