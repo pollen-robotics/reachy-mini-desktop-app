@@ -765,6 +765,25 @@ fn private_network_rejection(host: &str) -> Option<String> {
     ))
 }
 
+/// Turn `host` into a literal IP, preferring IPv4. An IP is returned as-is.
+async fn resolve_target_ip(host: &str) -> Result<String, String> {
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return Ok(host.to_string());
+    }
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, 80))
+        .await
+        .map_err(|e| format!("Could not resolve proxy target {host}: {e}"))?
+        .collect();
+    let best = addrs
+        .iter()
+        .find(|a| a.is_ipv4())
+        .or(addrs.first())
+        .ok_or_else(|| format!("Proxy target {host} resolved to no addresses"))?;
+    let ip = best.ip().to_string();
+    log::info!("[proxy] Resolved {} -> {}", host, ip);
+    Ok(ip)
+}
+
 /// Set the target host for the proxy and start the proxy.
 /// Validates that the host is a private/local network address.
 /// If the proxy is already running (e.g. switching between robots),
@@ -780,6 +799,13 @@ pub async fn set_target_host(state: &Arc<LocalProxyState>, host: String) -> Resu
         log::warn!("[proxy] Rejected target host: {}", reason);
         return Err(reason);
     }
+
+    // Resolve a hostname once, up front. Every proxied connection would
+    // otherwise run its own lookup, and on macOS a `*.local` name with only an
+    // IPv4 entry in /etc/hosts stalls ~5s on the IPv6 mDNS query, longer than
+    // the frontend health-check timeout. The UDP forwarder also needs a
+    // literal IP (it parses `host:port` as a SocketAddr).
+    let host = resolve_target_ip(&host).await?;
 
     // Stop existing proxy first to kill stale connections to the previous host.
     stop_local_proxy(state).await;
